@@ -12,9 +12,29 @@ import { getFileNameValidationFunction } from '../middleware/validateFileName.js
 export const router = express.Router();
 
 router.post('/all', async function (request, response) {
-    const images = getImages(request.user.directories.backgrounds);
-    const config = { width: thumbnailDimensions.bg[0], height: thumbnailDimensions.bg[1] };
-    response.json({ images, config });
+    try {
+        const images = getImages(request.user.directories.backgrounds);
+        const config = { width: thumbnailDimensions.bg[0], height: thumbnailDimensions.bg[1] };
+
+        // Get metadata for all images to provide isAnimated flag to client
+        const relativePaths = images.map(img => path.join('backgrounds', img));
+        const metadataMap = await getOrGenerateMetadataBatch(request.user.directories.root, relativePaths, 'bg');
+
+        // Build response with metadata for each image
+        const imagesWithMetadata = images.map(img => {
+            const relativePath = path.join('backgrounds', img);
+            const metadata = metadataMap[relativePath];
+            return {
+                filename: img,
+                isAnimated: metadata?.isAnimated ?? false,
+            };
+        });
+
+        response.json({ images: imagesWithMetadata, config });
+    } catch (error) {
+        console.error('[Backgrounds] Error fetching backgrounds:', error);
+        response.status(500).json({ error: 'Failed to fetch backgrounds' });
+    }
 });
 
 router.post('/delete', getFileNameValidationFunction('bg'), function (request, response) {
