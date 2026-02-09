@@ -2080,11 +2080,12 @@ export async function openGroupById(groupId) {
 
         if (selected_group !== groupId) {
             groupChatQueueOrder = new Map();
-            await wipeChat();
-            cancelTtsPlay();
-            selected_group = groupId;
             setCharacterId(undefined);
             setCharacterName('');
+            resetSelectedGroup();
+            await clearChat({ clearData: true });
+            cancelTtsPlay();
+            selected_group = groupId;
             setEditedMessageId(undefined);
             updateChatMetadata({}, true);
             await getGroupChat(groupId);
@@ -2192,7 +2193,7 @@ export async function createNewGroupChat(groupId) {
         return;
     }
 
-    await wipeChat();
+    await clearChat({ clearData: true });
     const newChatName = humanizedDateTime();
     group.chats.push(newChatName);
     group.chat_id = newChatName;
@@ -2248,7 +2249,7 @@ export async function openGroupChat(groupId, chatId) {
         return;
     }
 
-    await wipeChat();
+    await clearChat({ clearData: true });
     group.chat_id = chatId;
     group.date_last_chat = Date.now();
     updateChatMetadata({}, true);
