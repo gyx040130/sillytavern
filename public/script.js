@@ -9,6 +9,7 @@ import {
     initLibraryShims,
     default as libs,
     lodash,
+    focusTrap,
 } from './lib.js';
 
 import { humanizedDateTime, favsToHotswap, getMessageTimeStamp, dragElement, isMobile, initRossMods } from './scripts/RossAscends-mods.js';
@@ -276,7 +277,7 @@ import { initDataMaid } from './scripts/data-maid.js';
 import { clearItemizedPrompts, deleteItemizedPromptForMessage, deleteItemizedPrompts, findItemizedPromptSet, initItemizedPrompts, itemizedParams, itemizedPrompts, loadItemizedPrompts, promptItemize, replaceItemizedPromptText, saveItemizedPrompts, swapItemizedPrompts } from './scripts/itemized-prompts.js';
 import { getSystemMessageByType, initSystemMessages, SAFETY_CHAT, sendSystemMessage, system_message_types, system_messages } from './scripts/system-messages.js';
 import { event_types, eventSource } from './scripts/events.js';
-import { initAccessibility } from './scripts/a11y.js';
+import { initAccessibility, announceA11y, handleDrawerFocus, setAccessibilityEnabled, registerA11ySelector, a11yProcessors } from './scripts/a11y.js';
 import { applyStreamFadeIn } from './scripts/util/stream-fadein.js';
 import { initDomHandlers } from './scripts/dom-handlers.js';
 import { SimpleMutex } from './scripts/util/SimpleMutex.js';
@@ -290,6 +291,11 @@ import { onboardingExperimentalMacroEngine } from './scripts/macros/engine/Macro
 globalThis.SillyTavern = {
     libs,
     getContext,
+    a11y: {
+        registerSelector: registerA11ySelector,
+        processors: a11yProcessors,
+        announce: announceA11y,
+    },
 };
 
 export {
@@ -580,7 +586,7 @@ let this_del_mes = -1;
 /** @type {string} */
 let this_edit_mes_chname = '';
 /** @type {number|undefined} */
-let this_edit_mes_id = undefined;
+export let this_edit_mes_id = undefined;
 
 //settings
 export let settings;
@@ -3619,6 +3625,8 @@ class StreamingProcessor {
 
     async onFinishStreaming(messageId, text) {
         await this.onProgressStreaming(messageId, text, true);
+        // A11y: Announce full response
+        announceA11y(`AI response complete: ${text}`);
         const messageElement = chatElement.find(`.mes[mesid="${messageId}"]`);
         const message = chat[messageId];
         addCopyToCodeBlocks(messageElement);
@@ -4260,8 +4268,16 @@ export async function Generate(type, { automatic_trigger, force_name2, quiet_pro
         }
     }
 
+    // A11y: Announce generation start and focus stop button
     if (!dryRun) {
         deactivateSendButtons();
+        announceA11y('AI is generating...');
+        setTimeout(() => {
+            const stopBtn = document.getElementById('mes_stop');
+            if (stopBtn && stopBtn.offsetParent !== null) {
+                stopBtn.focus();
+            }
+        }, 100);
     }
 
     let { messageBias, promptBias, isUserPromptBias } = getBiasStrings(textareaText, type);
@@ -7746,6 +7762,12 @@ export async function getSettings() {
         // Apply theme toggles from power user settings
         applyPowerUserSettings();
 
+        if (power_user.accessibility_mode === undefined) {
+            power_user.accessibility_mode = true;
+        }
+        $('#accessibility_mode').prop('checked', power_user.accessibility_mode);
+        setAccessibilityEnabled(power_user.accessibility_mode);
+
         // Load character tags
         loadTagsSettings(settings);
 
@@ -10681,9 +10703,14 @@ function doDrawerOpenClick() {
  */
 export async function doNavbarIconClick() {
     const icon = $(this).find('.drawer-icon');
-    const drawer = $(this).parent().find('.drawer-content');
-    const drawerWasOpenAlready = $(this).parent().find('.drawer-content').hasClass('openDrawer');
-    const targetDrawerID = $(this).parent().find('.drawer-content').attr('id');
+    const drawerContainer = $(this).parent(); // The top-level div with the id (e.g., #ai-config-button)
+    const drawer = drawerContainer.find('.drawer-content');
+    const drawerWasOpenAlready = drawerContainer.find('.drawer-content').hasClass('openDrawer');
+    const targetDrawerID = drawerContainer.find('.drawer-content').attr('id');
+    const drawerElement = document.getElementById(targetDrawerID);
+
+    // A11y: Handle Focus Trap and ARIA
+    handleDrawerFocus(drawerContainer, drawerElement, !drawerWasOpenAlready);
 
     if (!drawerWasOpenAlready) {
         const $openDrawers = $('.openDrawer:not(.pinnedOpen)');
@@ -10874,6 +10901,12 @@ jQuery(async function () {
     //limit swiping to only last message clicks
     $(document).on('click', '.last_mes .swipe_right', async (e, data) => await swipe(e, SWIPE_DIRECTION.RIGHT, data));
     $(document).on('click', '.last_mes .swipe_left', async (e, data) => await swipe(e, SWIPE_DIRECTION.LEFT, data));
+
+    $('#accessibility_mode').on('change', function () {
+        power_user.accessibility_mode = !!$(this).prop('checked');
+        setAccessibilityEnabled(power_user.accessibility_mode);
+        saveSettingsDebounced();
+    });
 
     initCharacterSearch();
 
@@ -11881,6 +11914,42 @@ jQuery(async function () {
     $(document).on('click', '.drawer-opener', doDrawerOpenClick);
 
     $('.drawer-toggle').on('click', doNavbarIconClick);
+
+    // Navbar Focus Management
+    const $navButtons = $('#top-settings-holder .drawer-icon');
+
+    $navButtons.on('keydown', function(e) {
+        // 1. Activate on Enter/Space
+        if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            // Since we are focused on the icon, click it
+            $(this).trigger('click');
+            return;
+        }
+
+        // 2. Focus Looping (Only when panels are closed)
+        const isAnyPanelOpen = $('.drawer-content.openDrawer').length > 0;
+
+        if (e.key === 'Tab' && !isAnyPanelOpen) {
+            const firstBtn = $navButtons.first()[0];
+            const lastBtn = $navButtons.last()[0];
+            const currentBtn = this;
+
+            if (e.shiftKey) {
+                // Shift+Tab on first button -> go to last
+                if (currentBtn === firstBtn) {
+                    e.preventDefault();
+                    lastBtn.focus();
+                }
+            } else {
+                // Tab on last button -> go to first
+                if (currentBtn === lastBtn) {
+                    e.preventDefault();
+                    firstBtn.focus();
+                }
+            }
+        }
+    });
 
     $('html').on('touchstart mousedown', async function (e) {
         const clickTarget = $(e.target);
